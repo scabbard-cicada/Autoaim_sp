@@ -4,6 +4,8 @@ build/
 Camera/
 logs/
 assets/img_with_q/
+assets/img_camera/
+assets/img_handeye/
 records/
 records_auto_buff_big/
 records_new/
