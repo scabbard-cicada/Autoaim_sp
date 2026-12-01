@@ -34,7 +34,8 @@ int main(int argc, char * argv[])
     auto dt = tools::delta_time(timestamp, last_stamp);
     last_stamp = timestamp;
 
-    tools::logger()->info("{:.2f} fps", 1 / dt);
+    tools::logger()->info(
+      "{:.2f} fps | {}x{} ch={}", 1 / dt, img.cols, img.rows, img.channels());
 
     if (!display) continue;
     cv::imshow("img", img);
