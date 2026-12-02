@@ -35,17 +35,22 @@ set(AUTO_AIM_SOURCES
     planner/planner.cpp
 )
 
-if(TENSORRT_INCLUDE_DIR AND TENSORRT_LIBRARY AND CUDA_INCLUDE_DIR AND CUDA_RUNTIME_LIBRARY)
-    message(STATUS "TensorRT found: ${TENSORRT_LIBRARY} (enabling YOLOTRT)")
-    list(APPEND AUTO_AIM_SOURCES yolos/yolo_trt.cpp)
+if(TENSORRT_INCLUDE_DIR AND TENSORRT_LIBRARY AND CUDA_INCLUDE_DIR AND CUDA_RUNTIME_LIBRARY AND CMAKE_CUDA_COMPILER)
+    message(STATUS "TensorRT + CUDA found: ${TENSORRT_LIBRARY} (enabling YOLOTRT + CUDA preprocess)")
+    list(APPEND AUTO_AIM_SOURCES yolos/yolo_trt.cpp yolos/yolo_trt_preprocess.cu)
 endif()
 
 add_library(auto_aim OBJECT ${AUTO_AIM_SOURCES})
 
 target_link_libraries(auto_aim io openvino::runtime tinympcstatic)
 
-if(TENSORRT_INCLUDE_DIR AND TENSORRT_LIBRARY AND CUDA_INCLUDE_DIR AND CUDA_RUNTIME_LIBRARY)
+if(CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64")
+    target_compile_options(auto_aim PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-march=armv8.2-a+fp16>)
+endif()
+
+if(TENSORRT_INCLUDE_DIR AND TENSORRT_LIBRARY AND CUDA_INCLUDE_DIR AND CUDA_RUNTIME_LIBRARY AND CMAKE_CUDA_COMPILER)
     target_compile_definitions(auto_aim PUBLIC USE_TENSORRT)
     target_include_directories(auto_aim PUBLIC ${TENSORRT_INCLUDE_DIR} ${CUDA_INCLUDE_DIR})
+    target_compile_options(auto_aim PRIVATE $<$<COMPILE_LANGUAGE:CUDA>:-O3 --use_fast_math>)
     target_link_libraries(auto_aim ${TENSORRT_LIBRARY} ${CUDA_RUNTIME_LIBRARY})
 endif()

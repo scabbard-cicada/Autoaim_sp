@@ -10,6 +10,14 @@
 
 #include "tools/img_tools.hpp"
 #include "tools/logger.hpp"
+#include "yolo_trt_preprocess.hpp"
+
+#if defined(__aarch64__) && defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC)
+#include <arm_neon.h>
+#define YOLO_TRT_USE_NEON_FP16 1
+#else
+#define YOLO_TRT_USE_NEON_FP16 0
+#endif
 
 namespace auto_aim
 {
@@ -77,6 +85,7 @@ YOLOTRT::YOLOTRT(const std::string & config_path, bool debug)
                               : 0.5;
   use_roi_ = yaml["use_roi"] ? yaml["use_roi"].as<bool>() : false;
   use_traditional_ = yaml["use_traditional"] ? yaml["use_traditional"].as<bool>() : true;
+  enable_profile_ = yaml["trt_profile"] ? yaml["trt_profile"].as<bool>() : true;
 
   if (yaml["roi"]) {
     int x = yaml["roi"]["x"].as<int>();
@@ -162,18 +171,35 @@ YOLOTRT::YOLOTRT(const std::string & config_path, bool debug)
   check_cuda(cudaMalloc(&d_output_, out_bytes), "cudaMalloc(d_output_)");
   check_cuda(cudaMallocHost(&h_output_, out_bytes), "cudaMallocHost(h_output_)");
 
-  if (input_is_fp16_) blob_f16_.create(1, static_cast<int>(input_elems_), CV_16S);
-  if (output_is_fp16_) out_f32_.create(1, static_cast<int>(output_elems_), CV_32F);
+  check_cuda(cudaEventCreate(&ev_start_), "cudaEventCreate(start)");
+  check_cuda(cudaEventCreate(&ev_h2d_), "cudaEventCreate(h2d)");
+  check_cuda(cudaEventCreate(&ev_pre_), "cudaEventCreate(pre)");
+  check_cuda(cudaEventCreate(&ev_trt_), "cudaEventCreate(trt)");
+  check_cuda(cudaEventCreate(&ev_d2h_), "cudaEventCreate(d2h)");
+
+  context_->setTensorAddress(input_name_.c_str(), d_input_);
+  context_->setTensorAddress(output_name_.c_str(), d_output_);
+
+  if (output_is_fp16_ && !YOLO_TRT_USE_NEON_FP16) {
+    out_f32_.create(1, static_cast<int>(output_elems_), CV_32F);
+  }
 
   tools::logger()->info(
-    "[YOLOTRT] Loaded {} | in={} ({}x{}, {}) | out={} ({}x{}, {})", model_path_, input_name_,
-    input_w_, input_h_, input_is_fp16_ ? "FP16" : "FP32", output_name_, output_candidates_,
-    output_columns_, output_is_fp16_ ? "FP16" : "FP32");
+    "[YOLOTRT] Loaded {} | in={} ({}x{}, {}) | out={} ({}x{}, {}) | pre=CUDA | post={}",
+    model_path_, input_name_, input_w_, input_h_, input_is_fp16_ ? "FP16" : "FP32", output_name_,
+    output_candidates_, output_columns_, output_is_fp16_ ? "FP16" : "FP32",
+    (output_is_fp16_ && YOLO_TRT_USE_NEON_FP16) ? "NEON-FP16" : "FP32");
 }
 
 YOLOTRT::~YOLOTRT()
 {
+  if (ev_start_) cudaEventDestroy(ev_start_);
+  if (ev_h2d_) cudaEventDestroy(ev_h2d_);
+  if (ev_pre_) cudaEventDestroy(ev_pre_);
+  if (ev_trt_) cudaEventDestroy(ev_trt_);
+  if (ev_d2h_) cudaEventDestroy(ev_d2h_);
   if (h_output_) cudaFreeHost(h_output_);
+  if (d_src_) cudaFree(d_src_);
   if (d_input_) cudaFree(d_input_);
   if (d_output_) cudaFree(d_output_);
   if (stream_) cudaStreamDestroy(stream_);
@@ -189,6 +215,8 @@ std::list<Armor> YOLOTRT::detect(const cv::Mat & raw_img, int frame_count)
     return {};
   }
 
+  const auto t_total0 = std::chrono::steady_clock::now();
+
   cv::Mat bgr_img;
   if (use_roi_) {
     if (roi_.width == -1) roi_.width = raw_img.cols;
@@ -198,81 +226,243 @@ std::list<Armor> YOLOTRT::detect(const cv::Mat & raw_img, int frame_count)
     bgr_img = raw_img;
   }
 
-  // 与 gqa preprocess.cu 一致的居中 Letterbox (padding=114, BGR->RGB, /255, NCHW)
+  const int src_w = bgr_img.cols;
+  const int src_h = bgr_img.rows;
+  const int src_pitch = src_w * 3;
+  const size_t src_bytes = static_cast<size_t>(src_pitch) * static_cast<size_t>(src_h);
+  if (src_bytes > d_src_capacity_) {
+    if (d_src_) cudaFree(d_src_);
+    check_cuda(cudaMalloc(&d_src_, src_bytes), "cudaMalloc(d_src_)");
+    d_src_capacity_ = src_bytes;
+  }
+
+  // 与 gqa preprocess.cu 一致的居中 Letterbox 参数
   const float scale = std::min(
-    static_cast<float>(input_h_) / static_cast<float>(bgr_img.rows),
-    static_cast<float>(input_w_) / static_cast<float>(bgr_img.cols));
-  const int new_w = std::max(1, static_cast<int>(std::round(bgr_img.cols * scale)));
-  const int new_h = std::max(1, static_cast<int>(std::round(bgr_img.rows * scale)));
+    static_cast<float>(input_h_) / static_cast<float>(src_h),
+    static_cast<float>(input_w_) / static_cast<float>(src_w));
+  const int new_w = std::max(1, static_cast<int>(std::round(src_w * scale)));
+  const int new_h = std::max(1, static_cast<int>(std::round(src_h * scale)));
   const int pad_x = (input_w_ - new_w) / 2;
   const int pad_y = (input_h_ - new_h) / 2;
   const float offset_x = static_cast<float>(pad_x);
   const float offset_y = static_cast<float>(pad_y);
 
-  cv::resize(bgr_img, resized_, cv::Size(new_w, new_h), 0, 0, cv::INTER_LINEAR);
-  cv::copyMakeBorder(
-    resized_, letterbox_, pad_y, input_h_ - new_h - pad_y, pad_x, input_w_ - new_w - pad_x,
-    cv::BORDER_CONSTANT, cv::Scalar(114, 114, 114));
+  if (enable_profile_) check_cuda(cudaEventRecord(ev_start_, stream_), "cudaEventRecord(start)");
 
-  cv::dnn::blobFromImage(
-    letterbox_, blob_f32_, 1.0 / 255.0, cv::Size(), cv::Scalar(), /*swapRB=*/true, /*crop=*/false,
-    CV_32F);
-
-  if (input_is_fp16_) {
-    cv::Mat flat_f32(1, static_cast<int>(input_elems_), CV_32F, blob_f32_.data);
-    cv::convertFp16(flat_f32, blob_f16_);
+  // 1. 直接将原始 BGR8 图像异步拷到 GPU（零 CPU clone/resize/pad/transpose）
+  if (bgr_img.isContinuous()) {
     check_cuda(
-      cudaMemcpyAsync(
-        d_input_, blob_f16_.data, input_elems_ * sizeof(uint16_t), cudaMemcpyHostToDevice, stream_),
-      "cudaMemcpyAsync(H2D fp16)");
+      cudaMemcpyAsync(d_src_, bgr_img.data, src_bytes, cudaMemcpyHostToDevice, stream_),
+      "cudaMemcpyAsync(H2D src)");
   } else {
     check_cuda(
-      cudaMemcpyAsync(
-        d_input_, blob_f32_.data, input_elems_ * sizeof(float), cudaMemcpyHostToDevice, stream_),
-      "cudaMemcpyAsync(H2D fp32)");
+      cudaMemcpy2DAsync(
+        d_src_, src_pitch, bgr_img.data, bgr_img.step, src_pitch, src_h, cudaMemcpyHostToDevice,
+        stream_),
+      "cudaMemcpy2DAsync(H2D roi)");
   }
+  if (enable_profile_) check_cuda(cudaEventRecord(ev_h2d_, stream_), "cudaEventRecord(h2d)");
 
-  context_->setTensorAddress(input_name_.c_str(), d_input_);
-  context_->setTensorAddress(output_name_.c_str(), d_output_);
+  // 2. CUDA 融合预处理核函数：双线性缩放 + 居中 letterbox + BGR->RGB + /255 + NCHW + FP16/FP32
+  if (input_is_fp16_) {
+    check_cuda(
+      launch_bgr_letterbox_to_nchw_fp16(
+        d_src_, src_w, src_h, src_pitch, d_input_, input_w_, input_h_, new_w, new_h, pad_x, pad_y,
+        stream_),
+      "launch_bgr_letterbox_to_nchw_fp16");
+  } else {
+    check_cuda(
+      launch_bgr_letterbox_to_nchw_fp32(
+        d_src_, src_w, src_h, src_pitch, static_cast<float *>(d_input_), input_w_, input_h_, new_w,
+        new_h, pad_x, pad_y, stream_),
+      "launch_bgr_letterbox_to_nchw_fp32");
+  }
+  if (enable_profile_) check_cuda(cudaEventRecord(ev_pre_, stream_), "cudaEventRecord(pre)");
+
+  // 3. TensorRT GPU 推理
   if (!context_->enqueueV3(stream_)) {
     tools::logger()->warn("[YOLOTRT] enqueueV3 failed");
     return {};
   }
+  if (enable_profile_) check_cuda(cudaEventRecord(ev_trt_, stream_), "cudaEventRecord(trt)");
 
+  // 4. 输出拷回 pinned 内存
   const size_t out_bytes = output_elems_ * (output_is_fp16_ ? sizeof(uint16_t) : sizeof(float));
   check_cuda(
     cudaMemcpyAsync(h_output_, d_output_, out_bytes, cudaMemcpyDeviceToHost, stream_),
     "cudaMemcpyAsync(D2H)");
+  if (enable_profile_) check_cuda(cudaEventRecord(ev_d2h_, stream_), "cudaEventRecord(d2h)");
   check_cuda(cudaStreamSynchronize(stream_), "cudaStreamSynchronize");
 
-  const float * output_data = nullptr;
+  // 5. NEON FP16 向量化解码 + NMS + 可选传统精修
+  const auto t_post0 = std::chrono::steady_clock::now();
+  double trad_ms = 0.0;
+  std::list<Armor> armors;
   if (output_is_fp16_) {
-    cv::Mat raw_f16(1, static_cast<int>(output_elems_), CV_16S, h_output_);
-    cv::convertFp16(raw_f16, out_f32_);
-    output_data = reinterpret_cast<const float *>(out_f32_.data);
+    armors = decode_fp16(h_output_, scale, offset_x, offset_y, raw_img, frame_count, trad_ms);
   } else {
-    output_data = static_cast<const float *>(h_output_);
+    armors = decode_fp32(
+      static_cast<const float *>(h_output_), scale, offset_x, offset_y, raw_img, frame_count,
+      trad_ms);
+  }
+  const auto t_total1 = std::chrono::steady_clock::now();
+
+  if (enable_profile_) {
+    float h2d_ms = 0.0f, pre_ms = 0.0f, trt_ms = 0.0f, d2h_ms = 0.0f;
+    cudaEventElapsedTime(&h2d_ms, ev_start_, ev_h2d_);
+    cudaEventElapsedTime(&pre_ms, ev_h2d_, ev_pre_);
+    cudaEventElapsedTime(&trt_ms, ev_pre_, ev_trt_);
+    cudaEventElapsedTime(&d2h_ms, ev_trt_, ev_d2h_);
+
+    const double post_total_ms =
+      std::chrono::duration<double, std::milli>(t_total1 - t_post0).count();
+    const double total_ms = std::chrono::duration<double, std::milli>(t_total1 - t_total0).count();
+
+    prof_.count++;
+    prof_.h2d_ms += h2d_ms;
+    prof_.pre_ms += pre_ms;
+    prof_.trt_ms += trt_ms;
+    prof_.d2h_ms += d2h_ms;
+    prof_.post_ms += std::max(0.0, post_total_ms - trad_ms);
+    prof_.trad_ms += trad_ms;
+    prof_.total_ms += total_ms;
+
+    const double elapsed_s = std::chrono::duration<double>(t_total1 - prof_.last_log).count();
+    if (elapsed_s >= 1.0 && prof_.count > 0) {
+      const double inv = 1.0 / prof_.count;
+      tools::logger()->info(
+        "[YOLOTRT Profile] H2D: {:.2f} | Pre(CUDA): {:.2f} | TRT(GPU): {:.2f} | D2H: {:.2f} | "
+        "Post: {:.2f} | Trad: {:.2f} | Total: {:.2f} ms",
+        prof_.h2d_ms * inv, prof_.pre_ms * inv, prof_.trt_ms * inv, prof_.d2h_ms * inv,
+        prof_.post_ms * inv, prof_.trad_ms * inv, prof_.total_ms * inv);
+      prof_ = ProfileWindow{};
+      prof_.last_log = t_total1;
+    }
   }
 
-  return decode(output_data, scale, offset_x, offset_y, raw_img, frame_count);
+  return armors;
 }
 
 std::list<Armor> YOLOTRT::postprocess(
   double scale, cv::Mat & output, const cv::Mat & bgr_img, int frame_count)
 {
-  return decode(
+  double trad_ms = 0.0;
+  return decode_fp32(
     reinterpret_cast<const float *>(output.data), static_cast<float>(scale), 0.0f, 0.0f, bgr_img,
-    frame_count);
+    frame_count, trad_ms);
 }
 
-std::list<Armor> YOLOTRT::decode(
-  const float * output_data, float scale, float offset_x, float offset_y, const cv::Mat & raw_img,
-  int frame_count)
+std::list<Armor> YOLOTRT::decode_fp16(
+  const void * output_fp16, float scale, float offset_x, float offset_y, const cv::Mat & raw_img,
+  int frame_count, double & trad_ms)
 {
+#if YOLO_TRT_USE_NEON_FP16
+  // ARMv8.2-A NEON FP16 向量化快速过滤：直接扫描 pinned FP16 缓冲，零全量 FP16->FP32 转换
+  const auto * data = static_cast<const float16_t *>(output_fp16);
+  const float min_conf_f = static_cast<float>(min_confidence_);
+  const float kp_vis_f = static_cast<float>(keypoint_vis_threshold_);
+  const float inv_scale = 1.0f / scale;
+
   std::vector<int> color_ids, class_ids;
   std::vector<float> confidences;
   std::vector<cv::Rect> boxes;
   std::vector<std::vector<cv::Point2f>> armors_kpts;
+  color_ids.reserve(32);
+  class_ids.reserve(32);
+  confidences.reserve(32);
+  boxes.reserve(32);
+  armors_kpts.reserve(32);
+
+  for (int i = 0; i < output_candidates_; ++i) {
+    const float16_t * row = data + static_cast<size_t>(i) * output_columns_;
+
+    // 单条 NEON 指令求 8 个类别得分最大值
+    const float16x8_t cls_vec = vld1q_f16(row + kNumColors);
+    const float max_cls = static_cast<float>(vmaxvq_f16(cls_vec));
+    if (max_cls < min_conf_f) continue;
+
+    float16_t max_color_h = row[0];
+    int max_color_id = 0;
+    if (row[1] > max_color_h) {
+      max_color_h = row[1];
+      max_color_id = 1;
+    }
+    if (row[2] > max_color_h) {
+      max_color_h = row[2];
+      max_color_id = 2;
+    }
+
+    const float conf = static_cast<float>(max_color_h) * max_cls;
+    if (conf < min_conf_f) continue;
+
+    // 仅对通过置信度阈值的极少数候选框提取 argmax 与 4 关键点
+    int max_cls_id = 0;
+    float16_t best_cls_h = row[kNumColors];
+    for (int c = 1; c < kNumClasses; ++c) {
+      if (row[kNumColors + c] > best_cls_h) {
+        best_cls_h = row[kNumColors + c];
+        max_cls_id = c;
+      }
+    }
+
+    const float16_t * kpts_ptr = row + kNumColors + kNumClasses;
+    cv::Point2f raw_kpts[kNumKeypoints];
+    bool visible = true;
+    for (int k = 0; k < kNumKeypoints; ++k) {
+      const float kp_conf = static_cast<float>(kpts_ptr[kKeypointDims * k + 2]);
+      if (kp_conf < kp_vis_f) {
+        visible = false;
+        break;
+      }
+      raw_kpts[k].x = (static_cast<float>(kpts_ptr[kKeypointDims * k]) - offset_x) * inv_scale;
+      raw_kpts[k].y = (static_cast<float>(kpts_ptr[kKeypointDims * k + 1]) - offset_y) * inv_scale;
+    }
+    if (!visible) continue;
+
+    std::vector<cv::Point2f> sp_kpts = {raw_kpts[0], raw_kpts[3], raw_kpts[2], raw_kpts[1]};
+    float min_x = sp_kpts[0].x, max_x = sp_kpts[0].x;
+    float min_y = sp_kpts[0].y, max_y = sp_kpts[0].y;
+    for (int k = 1; k < 4; ++k) {
+      min_x = std::min(min_x, sp_kpts[k].x);
+      max_x = std::max(max_x, sp_kpts[k].x);
+      min_y = std::min(min_y, sp_kpts[k].y);
+      max_y = std::max(max_y, sp_kpts[k].y);
+    }
+
+    color_ids.push_back(max_color_id);
+    class_ids.push_back(max_cls_id);
+    confidences.push_back(conf);
+    boxes.emplace_back(
+      static_cast<int>(min_x), static_cast<int>(min_y), static_cast<int>(max_x - min_x),
+      static_cast<int>(max_y - min_y));
+    armors_kpts.push_back(std::move(sp_kpts));
+  }
+
+  return finalize_candidates(
+    color_ids, class_ids, confidences, boxes, armors_kpts, raw_img, frame_count, trad_ms);
+#else
+  cv::Mat raw_f16(1, static_cast<int>(output_elems_), CV_16S, const_cast<void *>(output_fp16));
+  cv::convertFp16(raw_f16, out_f32_);
+  return decode_fp32(
+    reinterpret_cast<const float *>(out_f32_.data), scale, offset_x, offset_y, raw_img, frame_count,
+    trad_ms);
+#endif
+}
+
+std::list<Armor> YOLOTRT::decode_fp32(
+  const float * output_data, float scale, float offset_x, float offset_y, const cv::Mat & raw_img,
+  int frame_count, double & trad_ms)
+{
+  const float inv_scale = 1.0f / scale;
+  std::vector<int> color_ids, class_ids;
+  std::vector<float> confidences;
+  std::vector<cv::Rect> boxes;
+  std::vector<std::vector<cv::Point2f>> armors_kpts;
+  color_ids.reserve(32);
+  class_ids.reserve(32);
+  confidences.reserve(32);
+  boxes.reserve(32);
+  armors_kpts.reserve(32);
 
   for (int i = 0; i < output_candidates_; ++i) {
     const float * row = output_data + static_cast<size_t>(i) * output_columns_;
@@ -293,8 +483,8 @@ std::list<Armor> YOLOTRT::decode(
         visible = false;
         break;
       }
-      raw_kpts[k].x = (kpts_ptr[kKeypointDims * k] - offset_x) / scale;
-      raw_kpts[k].y = (kpts_ptr[kKeypointDims * k + 1] - offset_y) / scale;
+      raw_kpts[k].x = (kpts_ptr[kKeypointDims * k] - offset_x) * inv_scale;
+      raw_kpts[k].y = (kpts_ptr[kKeypointDims * k + 1] - offset_y) * inv_scale;
     }
     if (!visible) continue;
 
@@ -319,6 +509,16 @@ std::list<Armor> YOLOTRT::decode(
     armors_kpts.push_back(std::move(sp_kpts));
   }
 
+  return finalize_candidates(
+    color_ids, class_ids, confidences, boxes, armors_kpts, raw_img, frame_count, trad_ms);
+}
+
+std::list<Armor> YOLOTRT::finalize_candidates(
+  const std::vector<int> & color_ids, const std::vector<int> & class_ids,
+  const std::vector<float> & confidences, const std::vector<cv::Rect> & boxes,
+  const std::vector<std::vector<cv::Point2f>> & armors_kpts,
+  const cv::Mat & raw_img, int frame_count, double & trad_ms)
+{
   std::vector<int> indices;
   cv::dnn::NMSBoxes(
     boxes, confidences, static_cast<float>(min_confidence_), static_cast<float>(nms_threshold_),
@@ -339,6 +539,7 @@ std::list<Armor> YOLOTRT::decode(
     armor.type = type;
   }
 
+  const auto t_trad0 = std::chrono::steady_clock::now();
   for (auto it = armors.begin(); it != armors.end();) {
     if (it->name == ArmorName::not_armor) {
       it = armors.erase(it);
@@ -348,6 +549,8 @@ std::list<Armor> YOLOTRT::decode(
     it->center_norm = get_center_norm(raw_img, it->center);
     ++it;
   }
+  const auto t_trad1 = std::chrono::steady_clock::now();
+  trad_ms = std::chrono::duration<double, std::milli>(t_trad1 - t_trad0).count();
 
   if (debug_) draw_detections(raw_img, armors, frame_count);
 
