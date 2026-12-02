@@ -19,6 +19,7 @@
 #include "tools/logger.hpp"
 #include "tools/recorder.hpp"
 #include "tools/thread_safe_queue.hpp"
+#include "tools/yaml.hpp"
 
 const std::string keys =
   "{help h usage ? |                        | 输出命令行参数说明}"
@@ -34,6 +35,8 @@ int main(int argc, char * argv[])
     return 0;
   }
   auto config_path = cli.get<std::string>(0);
+  auto yaml = tools::load(config_path);
+  const bool auto_fire = yaml["auto_fire"] ? yaml["auto_fire"].as<bool>() : true;
 
   tools::Exiter exiter;
   tools::Recorder recorder;
@@ -62,18 +65,24 @@ int main(int argc, char * argv[])
   auto last_mode{io::GimbalMode::IDLE};
 
   auto plan_thread = std::thread([&]() {
+    bool was_auto_aim = false;
     while (!quit) {
       if (!target_queue.empty() && mode == io::GimbalMode::AUTO_AIM) {
+        was_auto_aim = true;
         auto target = target_queue.front();
         auto gs = gimbal.state();
         auto plan = planner.plan(target, gs.bullet_speed);
 
         gimbal.send(
-          plan.control, plan.fire, plan.yaw, plan.yaw_vel, plan.yaw_acc, plan.pitch, plan.pitch_vel,
-          plan.pitch_acc);
+          plan.control, plan.fire && auto_fire, plan.yaw, plan.yaw_vel, plan.yaw_acc, plan.pitch,
+          plan.pitch_vel, plan.pitch_acc);
 
         std::this_thread::sleep_for(10ms);
       } else {
+        if (was_auto_aim) {
+          gimbal.send(false, false, 0, 0, 0, 0, 0, 0);
+          was_auto_aim = false;
+        }
         std::this_thread::sleep_for(50ms);
       }
     }
