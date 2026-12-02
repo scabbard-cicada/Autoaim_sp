@@ -255,19 +255,16 @@ void HikRobot::capture_start()
   set_enum_value("AcquisitionMode", MV_ACQ_MODE_CONTINUOUS);
   set_enum_value("TriggerMode", MV_TRIGGER_MODE_OFF);
 
-  // 关闭 USB 带宽限流（GenICam 中 DeviceLinkThroughputLimitMode 是 Enum，不是 Bool）
-  if (MV_CC_SetEnumValueByString(handle_, "DeviceLinkThroughputLimitMode", "Off") != MV_OK) {
-    MVCC_INTVALUE_EX limit_val{};
-    if (MV_CC_GetIntValueEx(handle_, "DeviceLinkThroughputLimit", &limit_val) == MV_OK) {
-      set_int_value("DeviceLinkThroughputLimit", limit_val.nMax);
+  // 仅在需要超过 165fps（frame_rate <= 0 或 > 165）时才解除 USB 带宽限流并切换 8-bit ADC；
+  // 通过 USB3 Hub 连接 Jetson 时关闭限流容易导致突发带宽溢出 (0x80000007)
+  if (config_.frame_rate <= 0.0 || config_.frame_rate > 165.0) {
+    MV_CC_SetEnumValueByString(handle_, "DeviceLinkThroughputLimitMode", "Off");
+    if (MV_CC_SetEnumValueByString(handle_, "ADCBitDepth", "Bits_8") == MV_OK) {
+      tools::logger()->info("[HikRobot] ADCBitDepth set to Bits_8");
     }
-  }
-
-  // IMX273 传感器默认 12-bit ADC 读出上限为 165.52 fps；切到 8-bit/10-bit ADC 才能解锁 249.1 fps
-  if (MV_CC_SetEnumValueByString(handle_, "ADCBitDepth", "Bits_8") == MV_OK) {
-    tools::logger()->info("[HikRobot] ADCBitDepth set to Bits_8");
-  } else if (MV_CC_SetEnumValueByString(handle_, "ADCBitDepth", "Bits_10") == MV_OK) {
-    tools::logger()->info("[HikRobot] ADCBitDepth set to Bits_10");
+  } else {
+    MV_CC_SetEnumValueByString(handle_, "DeviceLinkThroughputLimitMode", "On");
+    MV_CC_SetEnumValueByString(handle_, "ADCBitDepth", "Bits_12");
   }
 
   if (config_.frame_rate > 0.0) {
@@ -277,8 +274,7 @@ void HikRobot::capture_start()
     set_bool_value("AcquisitionFrameRateEnable", false);
   }
 
-  // 增大 SDK 内部图像缓存节点数，防止高帧率下瞬时抖动丢帧
-  MV_CC_SetImageNodeNum(handle_, 8);
+  MV_CC_SetImageNodeNum(handle_, 4);
 
   MVCC_FLOATVALUE resulting_fps{};
   if (MV_CC_GetFloatValue(handle_, "ResultingFrameRate", &resulting_fps) == MV_OK) {
@@ -302,16 +298,21 @@ void HikRobot::capture_start()
     capturing_ = true;
 
     MV_FRAME_OUT raw;
+    int consecutive_errors = 0;
 
     while (!capture_quit_) {
       unsigned int ret;
-      unsigned int nMsec = 100;
+      unsigned int nMsec = 500;
 
       ret = MV_CC_GetImageBuffer(handle_, &raw, nMsec);
       if (ret != MV_OK) {
-        tools::logger()->warn("MV_CC_GetImageBuffer failed: {:#x}", ret);
-        break;
+        consecutive_errors++;
+        tools::logger()->warn(
+          "MV_CC_GetImageBuffer failed: {:#x} ({}/5)", ret, consecutive_errors);
+        if (consecutive_errors >= 5) break;
+        continue;
       }
+      consecutive_errors = 0;
 
       auto timestamp = std::chrono::steady_clock::now();
       const auto & frame_info = raw.stFrameInfo;
