@@ -2,12 +2,12 @@ enemy_color: "red"
 # enemy_color: "blue"
 
 #####-----神经网络参数-----#####
-yolo_name: yolov5
+yolo_name: trt
+trt_model_path: assets/armor_visibility.engine
+trt_conf_threshold: 0.3
+nms_threshold: 0.4
+keypoint_visibility_threshold: 0.5
 classify_model: assets/tiny_resnet.onnx
-yolo11_model_path: assets/yolo11.xml
-yolov8_model_path: assets/yolov8.xml
-yolov5_model_path: assets/yolov5.xml
-device: GPU
 min_confidence: 0.8
 use_traditional: true
 
@@ -53,32 +53,30 @@ judge_distance: 2 #距离判断阈值
 auto_fire: true # 是否由自瞄控制射击
 
 camera_name: "hikrobot"
-exposure_ms: 2
-gain: 16
+exposure_ms: 3
+gain: 16.0
 vid_pid: "2bdf:0001"
-
-#  1  0  0
-#  0  1  0
-#  0  0  1
+camera_width: 1440
+camera_height: 1080
+camera_offset_x: 0
+camera_offset_y: 0
+rotate_180: true
 
 R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]
 
-# 重投影误差: 0.3145px
-camera_matrix: [1851.7070167840545, 0, 721.12585328714192, 0, 1851.8175594364079, 571.69879709276688, 0, 0, 1]
-distort_coeffs: [-0.093662536083526302, 0.18945726820633155, -0.00040424349861928674, -0.0040568403852123142, 0]
+# 1440x1080 标定结果 (重投影误差: 0.2804px)
+camera_matrix: [1817.812053382396, 0.0, 711.3599073702605, 0.0, 1819.0331264047638, 499.7964516302902, 0.0, 0.0, 1.0]
+distort_coeffs: [-0.07734876197243734, 0.20988925988084423, 0.0012517748384796084, -0.0016301246646338707, 0.0]
 
-# 相机同理想情况的偏角: yaw-1.61 pitch-0.82 roll-0.61 degree
-R_camera2gimbal: [0.02823004230930648, -0.014076983590428133, 0.99950232778328707, -0.99954530259354468, -0.010995644138609872, 0.028076393521179785, 0.010594940981141165, -0.99984045444409364, -0.014380990321749998]
-t_camera2gimbal: [0.045517325957791413, 0.10544338092767802, 0.034649710880185793]
+R_camera2gimbal: [-0.013182061642861509, 0.0025375439680537237, 0.9999098930010913, 0.9999044005717359, 0.004207884847399201, 0.013171310579760398, -0.00417408290781085, 0.9999879272149845, -0.0025927699777457125]
+t_camera2gimbal: [0.036098137792197814, 0.00607552869240558, 0.09652541725610862]
 
-#####-----cboard参数-----#####
-quaternion_canid: 0x100
-bullet_speed_canid: 0x101
-send_canid: 0xff
-can_interface: "can0"
-
-#####-----gimbal参数-----#####
-com_port: "/dev/gimbal"
+#####-----gimbal串口参数 (26Infantry 0xC1/0xC2 @ 921600)-----#####
+com_port: "/dev/ttyUSB0"
+baud_rate: 921600
+serial_protocol: "c1c2"
+euler_order: "zyx"
+imu_time_offset_ms: 7.5
 
 #####-----planner-----#####
 fire_thresh: 0.003
