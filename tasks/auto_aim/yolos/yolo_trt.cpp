@@ -232,7 +232,7 @@ std::list<Armor> YOLOTRT::detect(const cv::Mat & raw_img, int frame_count)
   const size_t src_bytes = static_cast<size_t>(src_pitch) * static_cast<size_t>(src_h);
   if (src_bytes > d_src_capacity_) {
     if (d_src_) cudaFree(d_src_);
-    check_cuda(cudaMalloc(&d_src_, src_bytes), "cudaMalloc(d_src_)");
+    check_cuda(cudaMalloc(reinterpret_cast<void **>(&d_src_), src_bytes), "cudaMalloc(d_src_)");
     d_src_capacity_ = src_bytes;
   }
 
