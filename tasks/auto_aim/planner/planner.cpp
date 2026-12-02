@@ -49,7 +49,9 @@ Plan Planner::plan(Target target, double bullet_speed)
   Trajectory traj;
   try {
     yaw0 = aim(target, bullet_speed)(0);
+    const Eigen::Vector4d aimed_xyza = debug_xyza;
     traj = get_trajectory(target, yaw0, bullet_speed);
+    debug_xyza = aimed_xyza;
   } catch (const std::exception & e) {
     tools::logger()->warn("Unsolvable target {:.2f}", bullet_speed);
     return {false};

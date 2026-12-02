@@ -34,7 +34,9 @@ const std::string keys =
   "{output o       | assets/auto_aim_debug.avi| 可视化视频保存路径 }"
   "{video-fps      | 30.0                     | 保存视频帧率 }"
   "{duration s     | 0.0                      | 运行秒数(<=0按Ctrl+C退出) }"
-  "{no-send        | false                    | 只录可视化不向电控发控制角 }";
+  "{no-send        | false                    | 只录可视化不向电控发控制角 }"
+  "{plot-host      | 127.0.0.1                | PlotJuggler UDP目标IP }"
+  "{plot-port      | 9870                     | PlotJuggler UDP目标端口 }";
 
 struct DebugVisFrame
 {
@@ -67,6 +69,8 @@ int main(int argc, char * argv[])
   const double video_fps = std::max(1.0, cli.get<double>("video-fps"));
   const double duration_s = cli.get<double>("duration");
   const bool no_send = cli.get<bool>("no-send");
+  const auto plot_host = cli.get<std::string>("plot-host");
+  const auto plot_port = static_cast<uint16_t>(cli.get<int>("plot-port"));
 
   auto yaml = tools::load(config_path);
   const bool auto_fire = yaml["auto_fire"] ? yaml["auto_fire"].as<bool>() : true;
@@ -76,7 +80,7 @@ int main(int argc, char * argv[])
   }
 
   tools::Exiter exiter;
-  tools::Plotter plotter;
+  tools::Plotter plotter(plot_host, plot_port);
 
   io::Gimbal gimbal(config_path);
   io::Camera camera(config_path);

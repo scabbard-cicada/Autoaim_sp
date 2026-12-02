@@ -1,60 +1,82 @@
 <?xml version='1.0' encoding='UTF-8'?>
 <root>
  <tabbed_widget parent="main_window" name="Main Window">
-  <Tab tab_name="tab2" containers="1">
+  <Tab tab_name="Yaw" containers="1">
    <Container>
-    <DockSplitter sizes="0.333712;0.332577;0.333712" count="3" orientation="-">
-     <DockArea name="...">
+    <DockSplitter sizes="0.4;0.3;0.3" count="3" orientation="-">
+     <DockArea name="Yaw Angle (rad)">
       <plot flip_y="false" mode="TimeSeries" flip_x="false" style="Lines">
-       <range left="2.850229" right="7.848447" bottom="-0.085876" top="0.079715"/>
        <limitY/>
-       <curve color="#17becf" name="/ref_yaw"/>
        <curve color="#d62728" name="/gimbal_yaw"/>
+       <curve color="#17becf" name="/target_yaw"/>
+       <curve color="#1ac938" name="/plan_yaw"/>
       </plot>
      </DockArea>
-     <DockArea name="...">
+     <DockArea name="Yaw Velocity (rad/s)">
       <plot flip_y="false" mode="TimeSeries" flip_x="false" style="Lines">
-       <range left="2.850229" right="7.848447" bottom="-7.433146" top="0.951805"/>
        <limitY/>
-       <curve color="#bcbd22" name="/ref_vyaw"/>
-       <curve color="#1f77b4" name="/gimbal_vyaw"/>
+       <curve color="#1f77b4" name="/gimbal_yaw_vel"/>
+       <curve color="#bcbd22" name="/plan_yaw_vel"/>
       </plot>
      </DockArea>
-     <DockArea name="...">
+     <DockArea name="Yaw Acc &amp; Fire">
       <plot flip_y="false" mode="TimeSeries" flip_x="false" style="Lines">
-       <range left="2.850229" right="7.848447" bottom="-11.155253" top="9.237359"/>
        <limitY/>
-       <curve color="#1ac938" name="/torque_yaw"/>
-       <curve color="#ff7f0e" name="/control"/>
+       <curve color="#ff7f0e" name="/plan_yaw_acc"/>
+       <curve color="#f14cc1" name="/fire"/>
       </plot>
      </DockArea>
     </DockSplitter>
    </Container>
   </Tab>
-  <Tab tab_name="tab3" containers="1">
+  <Tab tab_name="Pitch" containers="1">
    <Container>
-    <DockSplitter sizes="0.333712;0.332577;0.333712" count="3" orientation="-">
-     <DockArea name="...">
+    <DockSplitter sizes="0.4;0.3;0.3" count="3" orientation="-">
+     <DockArea name="Pitch Angle (rad)">
       <plot flip_y="false" mode="TimeSeries" flip_x="false" style="Lines">
-       <range left="2.850229" right="7.848447" bottom="-0.080032" top="-0.014399"/>
        <limitY/>
-       <curve color="#f14cc1" name="/ref_pitch"/>
        <curve color="#1f77b4" name="/gimbal_pitch"/>
+       <curve color="#f14cc1" name="/target_pitch"/>
+       <curve color="#1ac938" name="/plan_pitch"/>
       </plot>
      </DockArea>
-     <DockArea name="...">
+     <DockArea name="Pitch Velocity (rad/s)">
       <plot flip_y="false" mode="TimeSeries" flip_x="false" style="Lines">
-       <range left="2.850229" right="7.848447" bottom="-2.829070" top="2.829055"/>
        <limitY/>
-       <curve color="#9467bd" name="/ref_vpitch"/>
-       <curve color="#bcbd22" name="/gimbal_vpitch"/>
+       <curve color="#bcbd22" name="/gimbal_pitch_vel"/>
+       <curve color="#9467bd" name="/plan_pitch_vel"/>
       </plot>
      </DockArea>
-     <DockArea name="...">
+     <DockArea name="Pitch Acc (rad/s^2)">
       <plot flip_y="false" mode="TimeSeries" flip_x="false" style="Lines">
-       <range left="2.850229" right="7.848447" bottom="-2.517863" top="2.508088"/>
        <limitY/>
-       <curve color="#17becf" name="/torque_pitch"/>
+       <curve color="#17becf" name="/plan_pitch_acc"/>
+      </plot>
+     </DockArea>
+    </DockSplitter>
+   </Container>
+  </Tab>
+  <Tab tab_name="Target &amp; Fire" containers="1">
+   <Container>
+    <DockSplitter sizes="0.34;0.33;0.33" count="3" orientation="-">
+     <DockArea name="Target Spin w (rad/s)">
+      <plot flip_y="false" mode="TimeSeries" flip_x="false" style="Lines">
+       <limitY/>
+       <curve color="#d62728" name="/w"/>
+      </plot>
+     </DockArea>
+     <DockArea name="Target Z (m) &amp; Vz">
+      <plot flip_y="false" mode="TimeSeries" flip_x="false" style="Lines">
+       <limitY/>
+       <curve color="#1f77b4" name="/target_z"/>
+       <curve color="#ff7f0e" name="/target_vz"/>
+      </plot>
+     </DockArea>
+     <DockArea name="Fire">
+      <plot flip_y="false" mode="TimeSeries" flip_x="false" style="Lines">
+       <limitY/>
+       <curve color="#1ac938" name="/fire"/>
+       <curve color="#d62728" name="/fired"/>
       </plot>
      </DockArea>
     </DockSplitter>
