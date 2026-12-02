@@ -239,7 +239,6 @@ int main(int argc, char * argv[])
     camera.read(img, t);
     if (img.empty()) continue;
 
-    auto q = gimbal.q(t);
     auto gs = gimbal.state();
 
     if (gimbal.rx_count() > 0) {
@@ -250,8 +249,12 @@ int main(int argc, char * argv[])
       }
     }
 
-    solver.set_R_gimbal2world(q);
+    // 先跑 GPU 推理再查 gimbal.q(t)，让 5.3ms 推理与 imu_time_offset_ms 并行掩盖等待
     auto armors = yolo.detect(img, frame_id);
+    const auto raw_armors = armors;
+    auto q = gimbal.q(t);
+    solver.set_R_gimbal2world(q);
+
     auto targets = tracker.track(armors, t);
     if (!targets.empty())
       target_queue.push(targets.front());
@@ -265,7 +268,7 @@ int main(int argc, char * argv[])
     if (tools::delta_time(now, last_vis_time) >= 1.0 / video_fps) {
       DebugVisFrame vis;
       vis.img = img.clone();
-      vis.armors = armors;
+      vis.armors = raw_armors;
       vis.tracker_state = tracker.state();
       vis.det_hz = last_det_hz;
       vis.gimbal_yaw = gs.yaw;
@@ -311,10 +314,17 @@ int main(int argc, char * argv[])
         std::lock_guard<std::mutex> lock(plan_mutex);
         plan_snap = latest_plan;
       }
+      std::string armor_summary = "none";
+      if (!raw_armors.empty()) {
+        const auto & a = raw_armors.front();
+        armor_summary = fmt::format(
+          "{} {} ({:.2f})", auto_aim::COLORS[a.color], auto_aim::ARMOR_NAMES[a.name], a.confidence);
+      }
       tools::logger()->info(
-        "Det: {:5.1f} Hz | State: {:9s} | Gimbal(deg): Y={:+6.2f} P={:+6.2f} | "
-        "Plan(deg): Y={:+6.2f} P={:+6.2f} | Ctrl={} Fire={}",
-        last_det_hz, tracker.state(), gs.yaw * 57.2958, gs.pitch * 57.2958,
+        "Det: {:5.1f} Hz | Mode: {} | Enemy: {} | Armors: {} [{}] | State: {:9s} | "
+        "Gimbal(deg): Y={:+6.2f} P={:+6.2f} | Plan(deg): Y={:+6.2f} P={:+6.2f} | Ctrl={} Fire={}",
+        last_det_hz, gimbal.str(gimbal.mode()), gs.enemy_color == 0 ? "blue" : "red",
+        raw_armors.size(), armor_summary, tracker.state(), gs.yaw * 57.2958, gs.pitch * 57.2958,
         plan_snap.yaw * 57.2958, plan_snap.pitch * 57.2958, plan_snap.control ? 1 : 0,
         plan_snap.fire ? 1 : 0);
       win_frames = 0;

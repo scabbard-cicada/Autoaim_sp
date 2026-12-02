@@ -97,13 +97,7 @@ int main(int argc, char * argv[])
     }
 
     camera.read(img, t);
-    auto q = gimbal.q(t);
     auto gs = gimbal.state();
-
-    // 仅比赛标志置位时录包，避免日常调试写满磁盘
-    if (gs.is_match) {
-      recorder.record(img, q, t);
-    }
 
     // 同步下位机 0xC1 敌方颜色 (0=蓝, 1=红 -> sp_vision Color)
     if (gimbal.rx_count() > 0) {
@@ -114,11 +108,14 @@ int main(int argc, char * argv[])
       }
     }
 
-    solver.set_R_gimbal2world(q);
-
-    /// 自瞄
+    /// 自瞄（先跑 GPU 推理再查 gimbal.q(t)，让 5.3ms 推理与 imu_time_offset_ms 并行掩盖等待）
     if (mode.load() == io::GimbalMode::AUTO_AIM) {
       auto armors = yolo.detect(img);
+      auto q = gimbal.q(t);
+      if (gs.is_match) {
+        recorder.record(img, q, t);
+      }
+      solver.set_R_gimbal2world(q);
       auto targets = tracker.track(armors, t);
       if (!targets.empty())
         target_queue.push(targets.front());
@@ -129,6 +126,10 @@ int main(int argc, char * argv[])
     /// 打符
     else if (
       mode.load() == io::GimbalMode::SMALL_BUFF || mode.load() == io::GimbalMode::BIG_BUFF) {
+      auto q = gimbal.q(t);
+      if (gs.is_match) {
+        recorder.record(img, q, t);
+      }
       buff_solver.set_R_gimbal2world(q);
 
       auto power_runes = buff_detector.detect(img);
