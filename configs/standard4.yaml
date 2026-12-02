@@ -53,13 +53,15 @@ judge_distance: 2 #距离判断阈值
 auto_fire: true # 是否由自瞄控制射击
 
 camera_name: "hikrobot"
-exposure_ms: 3
+exposure_ms: 2.0
 gain: 16.0
 vid_pid: "2bdf:0001"
+pixel_format: "BayerRG8"
 camera_width: 1440
 camera_height: 1080
 camera_offset_x: 0
 camera_offset_y: 0
+frame_rate: 0
 rotate_180: true
 
 R_gimbal2imubody: [1, 0, 0, 0, 1, 0, 0, 0, 1]

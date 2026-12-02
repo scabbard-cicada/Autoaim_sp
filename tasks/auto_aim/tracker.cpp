@@ -2,7 +2,7 @@
 
 #include <yaml-cpp/yaml.h>
 
-#include <tuple>
+#include <numeric>
 
 #include "tools/logger.hpp"
 #include "tools/math_tools.hpp"
@@ -14,9 +14,7 @@ Tracker::Tracker(const std::string & config_path, Solver & solver)
   detect_count_(0),
   temp_lost_count_(0),
   state_{"lost"},
-  pre_state_{"lost"},
-  last_timestamp_(std::chrono::steady_clock::now()),
-  omni_target_priority_{ArmorPriority::fifth}
+  last_timestamp_(std::chrono::steady_clock::now())
 {
   auto yaml = YAML::LoadFile(config_path);
   enemy_color_ = (yaml["enemy_color"].as<std::string>() == "red") ? Color::red : Color::blue;
@@ -27,6 +25,16 @@ Tracker::Tracker(const std::string & config_path, Solver & solver)
 }
 
 std::string Tracker::state() const { return state_; }
+
+void Tracker::set_enemy_color(Color color)
+{
+  if (enemy_color_ == color) return;
+  enemy_color_ = color;
+  state_ = "lost";
+  detect_count_ = 0;
+  temp_lost_count_ = 0;
+  tools::logger()->info("[Tracker] Enemy color switched to {}", COLORS[enemy_color_]);
+}
 
 std::list<Target> Tracker::track(
   std::list<Armor> & armors, std::chrono::steady_clock::time_point t, bool use_enemy_color)
@@ -39,22 +47,16 @@ std::list<Target> Tracker::track(
     tools::logger()->warn("[Tracker] Large dt: {:.3f}s", dt);
     state_ = "lost";
   }
-  // 过滤掉非我方装甲板
-  armors.remove_if([&](const auto_aim::Armor & a) { return a.color != enemy_color_; });
 
-  // 过滤前哨站顶部装甲板
-  // armors.remove_if([this](const auto_aim::Armor & a) {
-  //   return a.name == ArmorName::outpost &&
-  //          solver_.oupost_reprojection_error(a, 27.5 * CV_PI / 180.0) <
-  //            solver_.oupost_reprojection_error(a, -15 * CV_PI / 180.0);
-  // });
+  // 过滤掉非敌方装甲板
+  if (use_enemy_color) {
+    armors.remove_if([&](const auto_aim::Armor & a) { return a.color != enemy_color_; });
+  }
 
-  // 优先选择靠近图像中心的装甲板
+  // 优先选择靠近图像中心的装甲板（使用归一化坐标，自适应任意分辨率）
   armors.sort([](const Armor & a, const Armor & b) {
-    cv::Point2f img_center(1440 / 2, 1080 / 2);  // TODO
-    auto distance_1 = cv::norm(a.center - img_center);
-    auto distance_2 = cv::norm(b.center - img_center);
-    return distance_1 < distance_2;
+    const cv::Point2f center_norm(0.5f, 0.5f);
+    return cv::norm(a.center_norm - center_norm) < cv::norm(b.center_norm - center_norm);
   });
 
   // 按优先级排序，优先级最高在首位(优先级越高数字越小，1的优先级最高)
@@ -64,9 +66,7 @@ std::list<Target> Tracker::track(
   bool found;
   if (state_ == "lost") {
     found = set_target(armors, t);
-  }
-
-  else {
+  } else {
     found = update_target(armors, t);
   }
 
@@ -79,7 +79,7 @@ std::list<Target> Tracker::track(
     return {};
   }
 
-  // 收敛效果检测：
+  // 收敛效果检测
   if (
     std::accumulate(
       target_.ekf().recent_nis_failures.begin(), target_.ekf().recent_nis_failures.end(), 0) >=
@@ -93,88 +93,6 @@ std::list<Target> Tracker::track(
 
   std::list<Target> targets = {target_};
   return targets;
-}
-
-std::tuple<omniperception::DetectionResult, std::list<Target>> Tracker::track(
-  const std::vector<omniperception::DetectionResult> & detection_queue, std::list<Armor> & armors,
-  std::chrono::steady_clock::time_point t, bool use_enemy_color)
-{
-  omniperception::DetectionResult switch_target{std::list<Armor>(), t, 0, 0};
-  omniperception::DetectionResult temp_target{std::list<Armor>(), t, 0, 0};
-  if (!detection_queue.empty()) {
-    temp_target = detection_queue.front();
-  }
-
-  auto dt = tools::delta_time(t, last_timestamp_);
-  last_timestamp_ = t;
-
-  // 时间间隔过长，说明可能发生了相机离线
-  if (state_ != "lost" && dt > 0.1) {
-    tools::logger()->warn("[Tracker] Large dt: {:.3f}s", dt);
-    state_ = "lost";
-  }
-
-  // 优先选择靠近图像中心的装甲板
-  armors.sort([](const Armor & a, const Armor & b) {
-    cv::Point2f img_center(1440 / 2, 1080 / 2);  // TODO
-    auto distance_1 = cv::norm(a.center - img_center);
-    auto distance_2 = cv::norm(b.center - img_center);
-    return distance_1 < distance_2;
-  });
-
-  // 按优先级排序，优先级最高在首位(优先级越高数字越小，1的优先级最高)
-  armors.sort([](const Armor & a, const Armor & b) { return a.priority < b.priority; });
-
-  bool found;
-  if (state_ == "lost") {
-    found = set_target(armors, t);
-  }
-
-  // 此时主相机画面中出现了优先级更高的装甲板，切换目标
-  else if (state_ == "tracking" && !armors.empty() && armors.front().priority < target_.priority) {
-    found = set_target(armors, t);
-    tools::logger()->debug("auto_aim switch target to {}", ARMOR_NAMES[armors.front().name]);
-  }
-
-  // 此时全向感知相机画面中出现了优先级更高的装甲板，切换目标
-  else if (
-    state_ == "tracking" && !temp_target.armors.empty() &&
-    temp_target.armors.front().priority < target_.priority && target_.convergened()) {
-    state_ = "switching";
-    switch_target = omniperception::DetectionResult{
-      temp_target.armors, t, temp_target.delta_yaw, temp_target.delta_pitch};
-    omni_target_priority_ = temp_target.armors.front().priority;
-    found = false;
-    tools::logger()->debug("omniperception find higher priority target");
-  }
-
-  else if (state_ == "switching") {
-    found = !armors.empty() && armors.front().priority == omni_target_priority_;
-  }
-
-  else if (state_ == "detecting" && pre_state_ == "switching") {
-    found = set_target(armors, t);
-  }
-
-  else {
-    found = update_target(armors, t);
-  }
-
-  pre_state_ = state_;
-  // 更新状态机
-  state_machine(found);
-
-  // 发散检测
-  if (state_ != "lost" && target_.diverged()) {
-    tools::logger()->debug("[Tracker] Target diverged!");
-    state_ = "lost";
-    return {switch_target, {}};  // 返回switch_target和空的targets
-  }
-
-  if (state_ == "lost") return {switch_target, {}};  // 返回switch_target和空的targets
-
-  std::list<Target> targets = {target_};
-  return {switch_target, targets};
 }
 
 void Tracker::state_machine(bool found)
@@ -203,22 +121,12 @@ void Tracker::state_machine(bool found)
     state_ = "temp_lost";
   }
 
-  else if (state_ == "switching") {
-    if (found) {
-      state_ = "detecting";
-    } else {
-      temp_lost_count_++;
-      if (temp_lost_count_ > 200) state_ = "lost";
-    }
-  }
-
   else if (state_ == "temp_lost") {
     if (found) {
       state_ = "tracking";
     } else {
       temp_lost_count_++;
       if (target_.name == ArmorName::outpost)
-        //前哨站的temp_lost_count需要设置的大一些
         max_temp_lost_count_ = outpost_max_temp_lost_count_;
       else
         max_temp_lost_count_ = normal_temp_lost_count_;

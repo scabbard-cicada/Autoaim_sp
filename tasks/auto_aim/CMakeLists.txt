@@ -32,8 +32,6 @@ set(AUTO_AIM_SOURCES
     voter.cpp
     shooter.cpp
     yolo.cpp
-    multithread/commandgener.cpp
-    multithread/mt_detector.cpp
     planner/planner.cpp
 )
 

@@ -254,9 +254,37 @@ void HikRobot::capture_start()
 
   set_enum_value("AcquisitionMode", MV_ACQ_MODE_CONTINUOUS);
   set_enum_value("TriggerMode", MV_TRIGGER_MODE_OFF);
+
+  // 关闭 USB 带宽限流（GenICam 中 DeviceLinkThroughputLimitMode 是 Enum，不是 Bool）
+  if (MV_CC_SetEnumValueByString(handle_, "DeviceLinkThroughputLimitMode", "Off") != MV_OK) {
+    MVCC_INTVALUE_EX limit_val{};
+    if (MV_CC_GetIntValueEx(handle_, "DeviceLinkThroughputLimit", &limit_val) == MV_OK) {
+      set_int_value("DeviceLinkThroughputLimit", limit_val.nMax);
+    }
+  }
+
+  // IMX273 传感器默认 12-bit ADC 读出上限为 165.52 fps；切到 8-bit/10-bit ADC 才能解锁 249.1 fps
+  if (MV_CC_SetEnumValueByString(handle_, "ADCBitDepth", "Bits_8") == MV_OK) {
+    tools::logger()->info("[HikRobot] ADCBitDepth set to Bits_8");
+  } else if (MV_CC_SetEnumValueByString(handle_, "ADCBitDepth", "Bits_10") == MV_OK) {
+    tools::logger()->info("[HikRobot] ADCBitDepth set to Bits_10");
+  }
+
   if (config_.frame_rate > 0.0) {
     set_bool_value("AcquisitionFrameRateEnable", true);
     set_float_value("AcquisitionFrameRate", config_.frame_rate);
+  } else {
+    set_bool_value("AcquisitionFrameRateEnable", false);
+  }
+
+  // 增大 SDK 内部图像缓存节点数，防止高帧率下瞬时抖动丢帧
+  MV_CC_SetImageNodeNum(handle_, 8);
+
+  MVCC_FLOATVALUE resulting_fps{};
+  if (MV_CC_GetFloatValue(handle_, "ResultingFrameRate", &resulting_fps) == MV_OK) {
+    tools::logger()->info(
+      "[HikRobot] Hardware ResultingFrameRate: {:.2f} fps (max={:.2f})", resulting_fps.fCurValue,
+      resulting_fps.fMax);
   }
 
   ret = MV_CC_StartGrabbing(handle_);
@@ -276,8 +304,6 @@ void HikRobot::capture_start()
     MV_FRAME_OUT raw;
 
     while (!capture_quit_) {
-      std::this_thread::sleep_for(1ms);
-
       unsigned int ret;
       unsigned int nMsec = 100;
 
