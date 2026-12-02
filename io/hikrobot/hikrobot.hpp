@@ -29,7 +29,6 @@ struct HikRobotConfig
   int offset_y = 0;               // 设置硬件 ROI 时的 OffsetY
   double gamma = -1.0;            // >0 时启用 GammaEnable 并写入 Gamma
   double frame_rate = 150.0;      // >0 时启用帧率限制并写入 AcquisitionFrameRate
-  bool rotate_180 = false;        // 相机倒装时旋转 180°
 };
 
 class HikRobot : public CameraBase
@@ -42,8 +41,7 @@ public:
 
   static HikRobotConfig parse_config(const YAML::Node & yaml);
   static bool decode_frame(
-    const uint8_t * data, int width, int height, MvGvspPixelType pixel_type, bool rotate_180,
-    cv::Mat & out_bgr);
+    const uint8_t * data, int width, int height, MvGvspPixelType pixel_type, cv::Mat & out_bgr);
 
 private:
   struct CameraData

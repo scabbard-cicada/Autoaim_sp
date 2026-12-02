@@ -67,13 +67,11 @@ HikRobotConfig HikRobot::parse_config(const YAML::Node & yaml)
   if (yaml["camera_offset_y"]) cfg.offset_y = yaml["camera_offset_y"].as<int>();
   if (yaml["gamma"]) cfg.gamma = yaml["gamma"].as<double>();
   if (yaml["frame_rate"]) cfg.frame_rate = yaml["frame_rate"].as<double>();
-  if (yaml["rotate_180"]) cfg.rotate_180 = yaml["rotate_180"].as<bool>();
   return cfg;
 }
 
 bool HikRobot::decode_frame(
-  const uint8_t * data, int width, int height, MvGvspPixelType pixel_type, bool rotate_180,
-  cv::Mat & out_bgr)
+  const uint8_t * data, int width, int height, MvGvspPixelType pixel_type, cv::Mat & out_bgr)
 {
   if (!data || width <= 0 || height <= 0) {
     tools::logger()->warn("[HikRobot] Invalid frame buffer: {}x{}", width, height);
@@ -99,10 +97,6 @@ bool HikRobot::decode_frame(
     }
     cv::Mat src(height, width, CV_8UC1, const_cast<uint8_t *>(data));
     cv::cvtColor(src, out_bgr, it->second);
-  }
-
-  if (rotate_180) {
-    cv::rotate(out_bgr, out_bgr, cv::ROTATE_180);
   }
 
   return true;
@@ -318,8 +312,7 @@ void HikRobot::capture_start()
       const auto & frame_info = raw.stFrameInfo;
       cv::Mat dst_image;
       const bool decoded = decode_frame(
-        raw.pBufAddr, frame_info.nWidth, frame_info.nHeight, frame_info.enPixelType,
-        config_.rotate_180, dst_image);
+        raw.pBufAddr, frame_info.nWidth, frame_info.nHeight, frame_info.enPixelType, dst_image);
 
       ret = MV_CC_FreeImageBuffer(handle_, &raw);
       if (ret != MV_OK) {

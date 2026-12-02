@@ -2,7 +2,6 @@
 #define AUTO_AIM__YOLO_TRT_HPP
 
 #include <NvInfer.h>
-#include <cuda_fp16.h>
 #include <cuda_runtime_api.h>
 
 #include <list>
@@ -63,9 +62,11 @@ private:
   void * d_input_ = nullptr;
   void * d_output_ = nullptr;
   void * h_output_ = nullptr;
-  std::vector<__half> h_input_fp16_;
-  std::vector<float> h_output_fp32_;
+  cv::Mat resized_;
+  cv::Mat letterbox_;
   cv::Mat blob_f32_;
+  cv::Mat blob_f16_;
+  cv::Mat out_f32_;
 
   std::list<Armor> decode(
     const float * output_data, float scale, float offset_x, float offset_y,

@@ -154,16 +154,16 @@ YOLOTRT::YOLOTRT(const std::string & config_path, bool debug)
   input_elems_ = static_cast<size_t>(in_dims.d[0] * in_dims.d[1] * in_dims.d[2] * in_dims.d[3]);
   output_elems_ = static_cast<size_t>(out_dims.d[0] * out_dims.d[1] * out_dims.d[2]);
 
-  const size_t in_bytes = input_elems_ * (input_is_fp16_ ? sizeof(__half) : sizeof(float));
-  const size_t out_bytes = output_elems_ * (output_is_fp16_ ? sizeof(__half) : sizeof(float));
+  const size_t in_bytes = input_elems_ * (input_is_fp16_ ? sizeof(uint16_t) : sizeof(float));
+  const size_t out_bytes = output_elems_ * (output_is_fp16_ ? sizeof(uint16_t) : sizeof(float));
 
   check_cuda(cudaStreamCreate(&stream_), "cudaStreamCreate");
   check_cuda(cudaMalloc(&d_input_, in_bytes), "cudaMalloc(d_input_)");
   check_cuda(cudaMalloc(&d_output_, out_bytes), "cudaMalloc(d_output_)");
   check_cuda(cudaMallocHost(&h_output_, out_bytes), "cudaMallocHost(h_output_)");
 
-  if (input_is_fp16_) h_input_fp16_.resize(input_elems_);
-  if (output_is_fp16_) h_output_fp32_.resize(output_elems_);
+  if (input_is_fp16_) blob_f16_.create(1, static_cast<int>(input_elems_), CV_16S);
+  if (output_is_fp16_) out_f32_.create(1, static_cast<int>(output_elems_), CV_32F);
 
   tools::logger()->info(
     "[YOLOTRT] Loaded {} | in={} ({}x{}, {}) | out={} ({}x{}, {})", model_path_, input_name_,
@@ -209,25 +209,21 @@ std::list<Armor> YOLOTRT::detect(const cv::Mat & raw_img, int frame_count)
   const float offset_x = static_cast<float>(pad_x);
   const float offset_y = static_cast<float>(pad_y);
 
-  cv::Mat resized, letterbox;
-  cv::resize(bgr_img, resized, cv::Size(new_w, new_h), 0, 0, cv::INTER_LINEAR);
+  cv::resize(bgr_img, resized_, cv::Size(new_w, new_h), 0, 0, cv::INTER_LINEAR);
   cv::copyMakeBorder(
-    resized, letterbox, pad_y, input_h_ - new_h - pad_y, pad_x, input_w_ - new_w - pad_x,
+    resized_, letterbox_, pad_y, input_h_ - new_h - pad_y, pad_x, input_w_ - new_w - pad_x,
     cv::BORDER_CONSTANT, cv::Scalar(114, 114, 114));
 
   cv::dnn::blobFromImage(
-    letterbox, blob_f32_, 1.0 / 255.0, cv::Size(), cv::Scalar(), /*swapRB=*/true, /*crop=*/false,
+    letterbox_, blob_f32_, 1.0 / 255.0, cv::Size(), cv::Scalar(), /*swapRB=*/true, /*crop=*/false,
     CV_32F);
 
   if (input_is_fp16_) {
-    const float * src = reinterpret_cast<const float *>(blob_f32_.data);
-    for (size_t i = 0; i < input_elems_; ++i) {
-      h_input_fp16_[i] = __float2half(src[i]);
-    }
+    cv::Mat flat_f32(1, static_cast<int>(input_elems_), CV_32F, blob_f32_.data);
+    cv::convertFp16(flat_f32, blob_f16_);
     check_cuda(
       cudaMemcpyAsync(
-        d_input_, h_input_fp16_.data(), input_elems_ * sizeof(__half), cudaMemcpyHostToDevice,
-        stream_),
+        d_input_, blob_f16_.data, input_elems_ * sizeof(uint16_t), cudaMemcpyHostToDevice, stream_),
       "cudaMemcpyAsync(H2D fp16)");
   } else {
     check_cuda(
@@ -243,7 +239,7 @@ std::list<Armor> YOLOTRT::detect(const cv::Mat & raw_img, int frame_count)
     return {};
   }
 
-  const size_t out_bytes = output_elems_ * (output_is_fp16_ ? sizeof(__half) : sizeof(float));
+  const size_t out_bytes = output_elems_ * (output_is_fp16_ ? sizeof(uint16_t) : sizeof(float));
   check_cuda(
     cudaMemcpyAsync(h_output_, d_output_, out_bytes, cudaMemcpyDeviceToHost, stream_),
     "cudaMemcpyAsync(D2H)");
@@ -251,11 +247,9 @@ std::list<Armor> YOLOTRT::detect(const cv::Mat & raw_img, int frame_count)
 
   const float * output_data = nullptr;
   if (output_is_fp16_) {
-    const auto * half_out = static_cast<const __half *>(h_output_);
-    for (size_t i = 0; i < output_elems_; ++i) {
-      h_output_fp32_[i] = __half2float(half_out[i]);
-    }
-    output_data = h_output_fp32_.data();
+    cv::Mat raw_f16(1, static_cast<int>(output_elems_), CV_16S, h_output_);
+    cv::convertFp16(raw_f16, out_f32_);
+    output_data = reinterpret_cast<const float *>(out_f32_.data);
   } else {
     output_data = static_cast<const float *>(h_output_);
   }
